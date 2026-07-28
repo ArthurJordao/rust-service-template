@@ -14,7 +14,8 @@ impl PostgresUserRepository {
     }
 }
 
-const USER_COLS: &str = "id, email, password_hash, tokens_valid_from, created_at, created_by_cid";
+const USER_COLS: &str =
+    "id, email, password_hash, tokens_valid_from, created_at, created_by_cid, email_verified_at";
 
 #[async_trait::async_trait]
 impl UserRepository for PostgresUserRepository {

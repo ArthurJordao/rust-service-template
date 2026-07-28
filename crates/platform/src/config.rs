@@ -31,6 +31,42 @@ impl std::str::FromStr for MfaPolicy {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum EmailVerificationPolicy {
+    #[default]
+    Off,
+    Optional,
+    Required,
+}
+
+impl EmailVerificationPolicy {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            EmailVerificationPolicy::Off => "off",
+            EmailVerificationPolicy::Optional => "optional",
+            EmailVerificationPolicy::Required => "required",
+        }
+    }
+}
+
+impl std::str::FromStr for EmailVerificationPolicy {
+    type Err = anyhow::Error;
+    fn from_str(s: &str) -> anyhow::Result<EmailVerificationPolicy> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "off" => Ok(EmailVerificationPolicy::Off),
+            "optional" => Ok(EmailVerificationPolicy::Optional),
+            "required" => Ok(EmailVerificationPolicy::Required),
+            other => {
+                anyhow::bail!("invalid email_verification_policy '{other}' (off|optional|required)")
+            }
+        }
+    }
+}
+
+fn default_email_verification_policy() -> String {
+    "off".to_string()
+}
+
 fn default_mfa_policy() -> String {
     "required".to_string()
 }
@@ -133,6 +169,8 @@ pub struct AuthSettings {
     pub mfa_encryption_key_file: String,
     #[serde(default)]
     pub mfa_encryption_key_base32: String,
+    #[serde(default = "default_email_verification_policy")]
+    pub email_verification_policy: String,
 }
 
 /// Resolve a key PEM: read the file if a path is set, else use the inline PEM,
@@ -183,6 +221,12 @@ impl AuthSettings {
 
     pub fn mfa_policy(&self) -> MfaPolicy {
         self.mfa_policy.parse().unwrap_or(MfaPolicy::Required)
+    }
+
+    pub fn email_verification_policy(&self) -> EmailVerificationPolicy {
+        self.email_verification_policy
+            .parse()
+            .unwrap_or(EmailVerificationPolicy::Off)
     }
 
     /// Resolve the 32-byte MFA encryption key. `Ok(None)` only when policy is Off.
@@ -280,6 +324,7 @@ mod tests {
             mfa_policy: "required".into(),
             mfa_encryption_key_file: String::new(),
             mfa_encryption_key_base32: String::new(),
+            email_verification_policy: "off".into(),
         }
     }
 
@@ -349,5 +394,27 @@ mod tests {
         ));
         assert!(matches!(MfaPolicy::default(), MfaPolicy::Required));
         assert!("bogus".parse::<MfaPolicy>().is_err());
+    }
+
+    #[test]
+    fn email_verification_policy_parses_and_defaults_off() {
+        assert!(matches!(
+            "off".parse::<EmailVerificationPolicy>().unwrap(),
+            EmailVerificationPolicy::Off
+        ));
+        assert!(matches!(
+            "optional".parse::<EmailVerificationPolicy>().unwrap(),
+            EmailVerificationPolicy::Optional
+        ));
+        assert!(matches!(
+            "required".parse::<EmailVerificationPolicy>().unwrap(),
+            EmailVerificationPolicy::Required
+        ));
+        assert!(matches!(
+            EmailVerificationPolicy::default(),
+            EmailVerificationPolicy::Off
+        ));
+        assert!("bogus".parse::<EmailVerificationPolicy>().is_err());
+        assert_eq!(EmailVerificationPolicy::Off.as_str(), "off");
     }
 }
