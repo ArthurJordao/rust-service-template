@@ -8,11 +8,13 @@ use crate::auth::totp::FactorVerifier;
 use crate::domain::{check_credentials, effective_scopes};
 use crate::models::{NewUser, ScopeRow, User};
 use crate::ports::dto::{
-    AccessTokenResponse, LoginRequest, LoginResponse, LogoutRequest, MfaConfirmRequest,
-    MfaConfirmResponse, MfaSetupResponse, MfaStatusResponse, MfaVerifyRequest, RegisterRequest,
-    SetScopesRequest, UserWithScopes,
+    AccessTokenResponse, ForgotPasswordRequest, LoginRequest, LoginResponse, LogoutRequest,
+    MfaConfirmRequest, MfaConfirmResponse, MfaSetupResponse, MfaStatusResponse, MfaVerifyRequest,
+    RegisterRequest, ResetPasswordRequest, SetScopesRequest, UserWithScopes,
 };
-use crate::ports::postgres::register_user_with_event;
+use crate::ports::postgres::{
+    register_user_with_event, request_password_reset_with_event, TokenGrant,
+};
 use crate::ports::MfaRepository;
 use crate::ports::RefreshTokenRepository;
 use crate::ports::ScopeRepository;
@@ -52,6 +54,8 @@ pub struct AuthState {
     pub mfa: Arc<dyn MfaRepository>,
     pub mfa_verifier: Arc<dyn FactorVerifier>,
     pub mfa_config: MfaConfig,
+    pub recovery: Arc<dyn crate::ports::RecoveryRepository>,
+    pub email_verification_policy: platform::config::EmailVerificationPolicy,
 }
 
 impl FromRef<AuthState> for Arc<JwtVerifier> {
@@ -72,6 +76,8 @@ pub fn router(state: AuthState) -> Router {
         .route("/auth/login", post(login))
         .route("/auth/refresh", post(refresh))
         .route("/auth/logout", post(logout))
+        .route("/auth/password/forgot", post(forgot_password))
+        .route("/auth/password/reset", post(reset_password))
         .route("/auth/mfa/setup", post(mfa_setup))
         .route("/auth/mfa/confirm", post(mfa_confirm))
         .route("/auth/mfa/verify", post(mfa_verify))
@@ -317,6 +323,61 @@ pub(crate) async fn logout(
     Ok((jar, StatusCode::NO_CONTENT))
 }
 
+#[utoipa::path(post, path = "/auth/password/forgot", request_body = ForgotPasswordRequest,
+    responses((status = 200)), tag = "auth")]
+pub(crate) async fn forgot_password(
+    State(state): State<AuthState>,
+    CorrelationId(cid): CorrelationId,
+    Json(body): Json<ForgotPasswordRequest>,
+) -> Result<StatusCode, AppError> {
+    // Always 200 (no user enumeration); only act if the account exists.
+    if let Some(user) = state
+        .users
+        .find_by_email(&body.email)
+        .await
+        .map_err(AppError::Internal)?
+    {
+        let token = crate::auth::token::generate_token();
+        let token_hash = crate::auth::token::hash_token(&token).map_err(AppError::Internal)?;
+        let expires_at = chrono::Utc::now() + chrono::Duration::minutes(PASSWORD_RESET_TTL_MINUTES);
+        request_password_reset_with_event(
+            &state.pool,
+            state.publisher.as_ref(),
+            user.id,
+            &user.email,
+            TokenGrant {
+                token,
+                token_hash,
+                expires_at,
+            },
+            &cid,
+        )
+        .await
+        .map_err(AppError::Internal)?;
+        tracing::info!(user_id = user.id, "password reset requested");
+    }
+    Ok(StatusCode::OK)
+}
+
+#[utoipa::path(post, path = "/auth/password/reset", request_body = ResetPasswordRequest,
+    responses((status = 200), (status = 400)), tag = "auth")]
+pub(crate) async fn reset_password(
+    State(state): State<AuthState>,
+    Json(body): Json<ResetPasswordRequest>,
+) -> Result<StatusCode, AppError> {
+    let new_hash = hash_password(&body.new_password).map_err(AppError::Internal)?;
+    let ok = state
+        .recovery
+        .consume_password_reset(&body.token, &new_hash)
+        .await
+        .map_err(AppError::Internal)?;
+    if !ok {
+        return Err(AppError::BadRequest("invalid or expired token".into()));
+    }
+    tracing::info!("password reset completed");
+    Ok(StatusCode::OK)
+}
+
 /// Resolve the acting user from either a normal access token or an mfa-token whose
 /// token_type is in `allowed` (e.g. ["mfa_enroll"]). Returns (user_id, from_mfa_token).
 async fn mfa_user_id(
@@ -470,6 +531,7 @@ pub(crate) async fn mfa_confirm(
 
 const MFA_MAX_ATTEMPTS: i32 = 5;
 const MFA_LOCK_MINUTES: i64 = 15;
+const PASSWORD_RESET_TTL_MINUTES: i64 = 30;
 
 #[utoipa::path(post, path = "/auth/mfa/verify", request_body = MfaVerifyRequest,
     responses((status = 200, body = AccessTokenResponse), (status = 401)), tag = "auth")]

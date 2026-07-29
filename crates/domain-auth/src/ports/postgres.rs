@@ -292,6 +292,185 @@ impl MfaRepository for PostgresUserRepository {
     }
 }
 
+use crate::ports::repository::RecoveryRepository;
+
+#[async_trait::async_trait]
+impl RecoveryRepository for PostgresUserRepository {
+    async fn consume_password_reset(
+        &self,
+        token: &str,
+        new_password_hash: &str,
+    ) -> anyhow::Result<bool> {
+        let rows: Vec<(i64, i64, String)> = sqlx::query_as(
+            "select id, user_id, token_hash from password_reset \
+             where used_at is null and expires_at > now()",
+        )
+        .fetch_all(&self.pool)
+        .await?;
+        for (id, user_id, hash) in rows {
+            if crate::auth::token::verify_token(&hash, token) {
+                let mut tx = self.pool.begin().await?;
+                let res = sqlx::query(
+                    "update password_reset set used_at = now() where id = $1 and used_at is null",
+                )
+                .bind(id)
+                .execute(&mut *tx)
+                .await?;
+                if res.rows_affected() != 1 {
+                    // Lost a race; another request consumed it. Keep scanning.
+                    tx.rollback().await?;
+                    continue;
+                }
+                sqlx::query(
+                    "update auth_user set password_hash = $1, tokens_valid_from = now() where id = $2",
+                )
+                .bind(new_password_hash)
+                .bind(user_id)
+                .execute(&mut *tx)
+                .await?;
+                tx.commit().await?;
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
+    async fn consume_email_verification(&self, token: &str) -> anyhow::Result<bool> {
+        let rows: Vec<(i64, i64, String)> = sqlx::query_as(
+            "select id, user_id, token_hash from email_verification \
+             where used_at is null and expires_at > now()",
+        )
+        .fetch_all(&self.pool)
+        .await?;
+        for (id, user_id, hash) in rows {
+            if crate::auth::token::verify_token(&hash, token) {
+                let mut tx = self.pool.begin().await?;
+                let res = sqlx::query(
+                    "update email_verification set used_at = now() where id = $1 and used_at is null",
+                )
+                .bind(id)
+                .execute(&mut *tx)
+                .await?;
+                if res.rows_affected() != 1 {
+                    tx.rollback().await?;
+                    continue;
+                }
+                sqlx::query("update auth_user set email_verified_at = now() where id = $1")
+                    .bind(user_id)
+                    .execute(&mut *tx)
+                    .await?;
+                tx.commit().await?;
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+}
+
+/// A freshly minted single-use token: `token` (plaintext, delivered in the event
+/// payload) + its `token_hash` (stored at rest) + `expires_at`.
+pub struct TokenGrant {
+    pub token: String,
+    pub token_hash: String,
+    pub expires_at: DateTime<Utc>,
+}
+
+async fn insert_password_reset_and_publish(
+    conn: &mut sqlx::PgConnection,
+    publisher: &dyn EventPublisher,
+    user_id: i64,
+    email: &str,
+    grant: &TokenGrant,
+    cid: &str,
+) -> anyhow::Result<()> {
+    sqlx::query("insert into password_reset (user_id, token_hash, expires_at) values ($1, $2, $3)")
+        .bind(user_id)
+        .bind(&grant.token_hash)
+        .bind(grant.expires_at)
+        .execute(&mut *conn)
+        .await?;
+    publisher
+        .publish(
+            conn,
+            NewEvent {
+                event_type: "user.password_reset_requested".into(),
+                aggregate_id: user_id.to_string(),
+                payload: serde_json::json!({
+                    "auth_user_id": user_id,
+                    "email": email,
+                    "token": grant.token,
+                }),
+                correlation_id: cid.to_string(),
+            },
+        )
+        .await?;
+    Ok(())
+}
+
+pub(crate) async fn insert_email_verification_and_publish(
+    conn: &mut sqlx::PgConnection,
+    publisher: &dyn EventPublisher,
+    user_id: i64,
+    email: &str,
+    grant: &TokenGrant,
+    cid: &str,
+) -> anyhow::Result<()> {
+    sqlx::query(
+        "insert into email_verification (user_id, token_hash, expires_at) values ($1, $2, $3)",
+    )
+    .bind(user_id)
+    .bind(&grant.token_hash)
+    .bind(grant.expires_at)
+    .execute(&mut *conn)
+    .await?;
+    publisher
+        .publish(
+            conn,
+            NewEvent {
+                event_type: "user.email_verification_requested".into(),
+                aggregate_id: user_id.to_string(),
+                payload: serde_json::json!({
+                    "auth_user_id": user_id,
+                    "email": email,
+                    "token": grant.token,
+                }),
+                correlation_id: cid.to_string(),
+            },
+        )
+        .await?;
+    Ok(())
+}
+
+/// Store a password-reset token and enqueue its delivery event in one transaction.
+pub async fn request_password_reset_with_event(
+    pool: &Db,
+    publisher: &dyn EventPublisher,
+    user_id: i64,
+    email: &str,
+    grant: TokenGrant,
+    cid: &str,
+) -> anyhow::Result<()> {
+    let mut tx = pool.begin().await?;
+    insert_password_reset_and_publish(&mut tx, publisher, user_id, email, &grant, cid).await?;
+    tx.commit().await?;
+    Ok(())
+}
+
+/// Store an email-verification token and enqueue its delivery event in one transaction.
+pub async fn request_email_verification_with_event(
+    pool: &Db,
+    publisher: &dyn EventPublisher,
+    user_id: i64,
+    email: &str,
+    grant: TokenGrant,
+    cid: &str,
+) -> anyhow::Result<()> {
+    let mut tx = pool.begin().await?;
+    insert_email_verification_and_publish(&mut tx, publisher, user_id, email, &grant, cid).await?;
+    tx.commit().await?;
+    Ok(())
+}
+
 /// Insert a user, seed default scopes, and publish `user.registered` atomically.
 pub async fn register_user_with_event(
     pool: &Db,

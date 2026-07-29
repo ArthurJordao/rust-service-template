@@ -23,7 +23,7 @@ use domain_notification::ports::templates::Templates;
 use domain_notification::NotificationState;
 use governor::middleware::NoOpMiddleware;
 use platform::auth::{JwtVerifier, RevocationChecker};
-use platform::config::{MfaPolicy, Settings};
+use platform::config::{EmailVerificationPolicy, MfaPolicy, Settings};
 use platform::db::{self, Db};
 use platform::events::{
     dlq_http::{dlq_router, DlqState},
@@ -123,6 +123,7 @@ pub struct Resources {
     pub revocation: Arc<dyn RevocationChecker>,
     pub mfa_policy: MfaPolicy,
     pub mfa_cipher: Option<Arc<MfaCipher>>,
+    pub email_verification_policy: EmailVerificationPolicy,
 }
 
 /// Static routing table: every (event_type, subscriber_name) pair the system
@@ -161,6 +162,7 @@ pub async fn build_resources(settings: Settings) -> anyhow::Result<Resources> {
     let revocation: Arc<dyn RevocationChecker> =
         Arc::new(PostgresRevocationChecker::new(pool.clone()));
     let mfa_policy = settings.auth.mfa_policy();
+    let email_verification_policy = settings.auth.email_verification_policy();
     let mfa_cipher = settings
         .auth
         .mfa_encryption_key()
@@ -200,6 +202,7 @@ pub async fn build_resources(settings: Settings) -> anyhow::Result<Resources> {
         revocation,
         mfa_policy,
         mfa_cipher,
+        email_verification_policy,
     })
 }
 
@@ -222,6 +225,8 @@ pub fn auth_state(res: &Resources) -> AuthState {
             policy: res.mfa_policy,
             cipher: res.mfa_cipher.clone(),
         },
+        recovery: repo.clone(),
+        email_verification_policy: res.email_verification_policy,
     }
 }
 

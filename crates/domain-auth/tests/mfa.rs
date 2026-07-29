@@ -66,6 +66,8 @@ fn state_with_revocation(
             policy,
             cipher: Some(Arc::new(MfaCipher::new([9u8; 32]))),
         },
+        recovery: repo.clone(),
+        email_verification_policy: platform::config::EmailVerificationPolicy::Off,
     }
 }
 

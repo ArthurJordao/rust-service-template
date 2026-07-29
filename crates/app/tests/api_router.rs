@@ -45,6 +45,8 @@ fn build(pool: sqlx::PgPool) -> axum::Router {
             policy: platform::config::MfaPolicy::Off,
             cipher: None,
         },
+        recovery: user_repo.clone(),
+        email_verification_policy: platform::config::EmailVerificationPolicy::Off,
     };
     let dlq = DlqState {
         pool: pool.clone(),
