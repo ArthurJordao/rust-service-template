@@ -1,5 +1,5 @@
 use domain_auth::models::NewUser;
-use domain_auth::ports::postgres::{register_user_with_event, PostgresUserRepository};
+use domain_auth::ports::postgres::{register_user_with_event, PostgresUserRepository, TokenGrant};
 use domain_auth::ports::UserRepository;
 use platform::events::{OutboxPublisher, Routes};
 
@@ -16,6 +16,11 @@ async fn register_inserts_user_scopes_and_emits_event(pool: sqlx::PgPool) {
             password_hash: "hash".into(),
         },
         &["read:accounts:own"],
+        TokenGrant {
+            token: "tok".into(),
+            token_hash: "hash".into(),
+            expires_at: chrono::Utc::now() + chrono::Duration::minutes(1440),
+        },
         "cid-1",
     )
     .await

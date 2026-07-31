@@ -30,6 +30,9 @@ pub enum LoginResponse {
         mfa_token: String,
         factor_types: Vec<String>,
     },
+    EmailVerificationRequired {
+        email: String,
+    },
 }
 
 #[derive(Debug, Deserialize, utoipa::ToSchema)]
@@ -88,4 +91,14 @@ pub struct ForgotPasswordRequest {
 pub struct ResetPasswordRequest {
     pub token: String,
     pub new_password: String,
+}
+
+#[derive(Debug, Deserialize, utoipa::ToSchema)]
+pub struct VerifyEmailRequest {
+    pub token: String,
+}
+
+#[derive(Debug, Deserialize, utoipa::ToSchema)]
+pub struct ResendVerificationRequest {
+    pub email: String,
 }

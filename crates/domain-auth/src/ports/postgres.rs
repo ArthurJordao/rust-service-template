@@ -471,12 +471,14 @@ pub async fn request_email_verification_with_event(
     Ok(())
 }
 
-/// Insert a user, seed default scopes, and publish `user.registered` atomically.
+/// Insert a user (unverified), seed default scopes, publish `user.registered`, and
+/// store + enqueue an email-verification token — all in one transaction.
 pub async fn register_user_with_event(
     pool: &Db,
     publisher: &dyn EventPublisher,
     new: NewUser,
     default_scopes: &[&str],
+    verification: TokenGrant,
     cid: &str,
 ) -> anyhow::Result<User> {
     let mut tx = pool.begin().await?;
@@ -513,6 +515,16 @@ pub async fn register_user_with_event(
             },
         )
         .await?;
+
+    insert_email_verification_and_publish(
+        &mut tx,
+        publisher,
+        user.id,
+        &user.email,
+        &verification,
+        cid,
+    )
+    .await?;
 
     tx.commit().await?;
     Ok(user)

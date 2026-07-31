@@ -10,10 +10,12 @@ use crate::models::{NewUser, ScopeRow, User};
 use crate::ports::dto::{
     AccessTokenResponse, ForgotPasswordRequest, LoginRequest, LoginResponse, LogoutRequest,
     MfaConfirmRequest, MfaConfirmResponse, MfaSetupResponse, MfaStatusResponse, MfaVerifyRequest,
-    RegisterRequest, ResetPasswordRequest, SetScopesRequest, UserWithScopes,
+    RegisterRequest, ResendVerificationRequest, ResetPasswordRequest, SetScopesRequest,
+    UserWithScopes, VerifyEmailRequest,
 };
 use crate::ports::postgres::{
-    register_user_with_event, request_password_reset_with_event, TokenGrant,
+    register_user_with_event, request_email_verification_with_event,
+    request_password_reset_with_event, TokenGrant,
 };
 use crate::ports::MfaRepository;
 use crate::ports::RefreshTokenRepository;
@@ -78,6 +80,8 @@ pub fn router(state: AuthState) -> Router {
         .route("/auth/logout", post(logout))
         .route("/auth/password/forgot", post(forgot_password))
         .route("/auth/password/reset", post(reset_password))
+        .route("/auth/email/verify", post(verify_email))
+        .route("/auth/email/verify/resend", post(resend_verification))
         .route("/auth/mfa/setup", post(mfa_setup))
         .route("/auth/mfa/confirm", post(mfa_confirm))
         .route("/auth/mfa/verify", post(mfa_verify))
@@ -148,6 +152,13 @@ pub(crate) async fn register(
         return Err(AppError::Conflict("email already registered".into()));
     }
     let password_hash = hash_password(&body.password).map_err(AppError::Internal)?;
+    let token = crate::auth::token::generate_token();
+    let token_hash = crate::auth::token::hash_token(&token).map_err(AppError::Internal)?;
+    let verification = TokenGrant {
+        token,
+        token_hash,
+        expires_at: chrono::Utc::now() + chrono::Duration::minutes(EMAIL_VERIFICATION_TTL_MINUTES),
+    };
     let user = register_user_with_event(
         &state.pool,
         state.publisher.as_ref(),
@@ -156,6 +167,7 @@ pub(crate) async fn register(
             password_hash,
         },
         &["read:accounts:own"],
+        verification,
         &cid,
     )
     .await
@@ -185,6 +197,18 @@ pub(crate) async fn login(
             return Err(e);
         }
     };
+
+    // Email-verification gate runs BEFORE MFA: an unverified user under `Required`
+    // never reaches the MFA step.
+    if state.email_verification_policy == platform::config::EmailVerificationPolicy::Required
+        && user.email_verified_at.is_none()
+    {
+        tracing::info!(email = %user.email, "login blocked: email unverified");
+        return Ok((
+            jar,
+            Json(LoginResponse::EmailVerificationRequired { email: user.email }),
+        ));
+    }
 
     let enabled = state
         .mfa
@@ -378,6 +402,62 @@ pub(crate) async fn reset_password(
     Ok(StatusCode::OK)
 }
 
+#[utoipa::path(post, path = "/auth/email/verify", request_body = VerifyEmailRequest,
+    responses((status = 200), (status = 400)), tag = "auth")]
+pub(crate) async fn verify_email(
+    State(state): State<AuthState>,
+    Json(body): Json<VerifyEmailRequest>,
+) -> Result<StatusCode, AppError> {
+    let ok = state
+        .recovery
+        .consume_email_verification(&body.token)
+        .await
+        .map_err(AppError::Internal)?;
+    if !ok {
+        return Err(AppError::BadRequest("invalid or expired token".into()));
+    }
+    tracing::info!("email verified");
+    Ok(StatusCode::OK)
+}
+
+#[utoipa::path(post, path = "/auth/email/verify/resend", request_body = ResendVerificationRequest,
+    responses((status = 200)), tag = "auth")]
+pub(crate) async fn resend_verification(
+    State(state): State<AuthState>,
+    CorrelationId(cid): CorrelationId,
+    Json(body): Json<ResendVerificationRequest>,
+) -> Result<StatusCode, AppError> {
+    // Always 200 (no user enumeration). Re-issue only for an existing, still-unverified user.
+    if let Some(user) = state
+        .users
+        .find_by_email(&body.email)
+        .await
+        .map_err(AppError::Internal)?
+    {
+        if user.email_verified_at.is_none() {
+            let token = crate::auth::token::generate_token();
+            let token_hash = crate::auth::token::hash_token(&token).map_err(AppError::Internal)?;
+            request_email_verification_with_event(
+                &state.pool,
+                state.publisher.as_ref(),
+                user.id,
+                &user.email,
+                TokenGrant {
+                    token,
+                    token_hash,
+                    expires_at: chrono::Utc::now()
+                        + chrono::Duration::minutes(EMAIL_VERIFICATION_TTL_MINUTES),
+                },
+                &cid,
+            )
+            .await
+            .map_err(AppError::Internal)?;
+            tracing::info!(user_id = user.id, "verification email re-issued");
+        }
+    }
+    Ok(StatusCode::OK)
+}
+
 /// Resolve the acting user from either a normal access token or an mfa-token whose
 /// token_type is in `allowed` (e.g. ["mfa_enroll"]). Returns (user_id, from_mfa_token).
 async fn mfa_user_id(
@@ -532,6 +612,7 @@ pub(crate) async fn mfa_confirm(
 const MFA_MAX_ATTEMPTS: i32 = 5;
 const MFA_LOCK_MINUTES: i64 = 15;
 const PASSWORD_RESET_TTL_MINUTES: i64 = 30;
+const EMAIL_VERIFICATION_TTL_MINUTES: i64 = 1440; // 24h
 
 #[utoipa::path(post, path = "/auth/mfa/verify", request_body = MfaVerifyRequest,
     responses((status = 200, body = AccessTokenResponse), (status = 401)), tag = "auth")]
