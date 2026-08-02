@@ -16,7 +16,9 @@ use domain_auth::ports::http::MfaConfig;
 use domain_auth::ports::postgres::PostgresUserRepository;
 use domain_auth::ports::revocation::PostgresRevocationChecker;
 use domain_auth::AuthState;
-use domain_notification::ports::events::NotificationSubscriber;
+use domain_notification::ports::events::{
+    EmailVerificationSubscriber, NotificationSubscriber, PasswordResetSubscriber,
+};
 use domain_notification::ports::notifier::LogNotifier;
 use domain_notification::ports::postgres::PostgresSentNotificationRepository;
 use domain_notification::ports::templates::Templates;
@@ -133,6 +135,14 @@ fn routes() -> Routes {
     Routes::new()
         .add("user.registered", "account.on-user-registered")
         .add("account.created", "notification.on-account-created")
+        .add(
+            "user.password_reset_requested",
+            "notification.on-password-reset-requested",
+        )
+        .add(
+            "user.email_verification_requested",
+            "notification.on-email-verification-requested",
+        )
 }
 
 pub async fn build_resources(settings: Settings) -> anyhow::Result<Resources> {
@@ -183,9 +193,19 @@ pub async fn build_resources(settings: Settings) -> anyhow::Result<Resources> {
     let templates = std::sync::Arc::new(Templates::new().context("load notification templates")?);
     let notif_repo = Arc::new(PostgresSentNotificationRepository::new(pool.clone()));
     registry.register(Arc::new(NotificationSubscriber::new(
-        notif_repo,
+        notif_repo.clone(),
         Arc::new(LogNotifier),
-        templates,
+        templates.clone(),
+    )));
+    registry.register(Arc::new(PasswordResetSubscriber::new(
+        notif_repo.clone(),
+        Arc::new(LogNotifier),
+        templates.clone(),
+    )));
+    registry.register(Arc::new(EmailVerificationSubscriber::new(
+        notif_repo.clone(),
+        Arc::new(LogNotifier),
+        templates.clone(),
     )));
     // 3) the registry (subscriber instances) is consumed only by the dispatcher.
     let registry = Arc::new(registry);
