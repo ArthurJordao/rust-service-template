@@ -191,4 +191,24 @@ describe("LoginPage", () => {
     expect(screen.getByLabelText(/email/i)).toBeInTheDocument();
     expect(tokenStore.getAccessToken()).toBeNull();
   });
+
+  it("shows the verify-email screen and resends", async () => {
+    let resent = false;
+    server.use(
+      http.post("/api/auth/login", () =>
+        HttpResponse.json({ status: "email_verification_required", email: "a@b.c" }),
+      ),
+      http.post("/api/auth/email/verify/resend", () => {
+        resent = true;
+        return new HttpResponse(null, { status: 200 });
+      }),
+    );
+
+    renderPage();
+    await fillAndSubmitPassword();
+
+    await waitFor(() => expect(screen.getByText(/verify your email/i)).toBeInTheDocument());
+    await userEvent.click(screen.getByRole("button", { name: /resend verification email/i }));
+    await waitFor(() => expect(resent).toBe(true));
+  });
 });

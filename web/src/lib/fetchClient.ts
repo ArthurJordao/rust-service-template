@@ -82,5 +82,6 @@ export async function apiFetch<T>(path: ApiPath, opts: Opts = {}): Promise<T> {
     throw new ApiError(res.status, message, res.headers.get("x-correlation-id") ?? undefined);
   }
   if (res.status === 204) return undefined as T;
-  return (await res.json()) as T;
+  const text = await res.text();
+  return (text ? JSON.parse(text) : undefined) as T;
 }

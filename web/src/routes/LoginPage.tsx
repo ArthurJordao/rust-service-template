@@ -1,9 +1,10 @@
 import React, { useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import { toast } from "sonner";
-import { useAuth, type MfaChallenge } from "@/auth/AuthProvider";
+import { useAuth, type LoginChallenge } from "@/auth/AuthProvider";
 import { refSuffix } from "@/lib/errors";
 import * as mfa from "@/api/mfa";
+import { resendVerification } from "@/api/auth";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -20,7 +21,7 @@ export function LoginPage() {
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [busy, setBusy] = useState(false);
-  const [challenge, setChallenge] = useState<MfaChallenge | null>(null);
+  const [challenge, setChallenge] = useState<LoginChallenge | null>(null);
   const [setup, setSetup] = useState<{ provisioning_uri: string; secret: string } | null>(null);
   const [code, setCode] = useState("");
   const [recovery, setRecovery] = useState<{ codes: string[]; tokens: AccessTokenResponse } | null>(null);
@@ -32,7 +33,7 @@ export function LoginPage() {
 
   async function onPassword(e: React.FormEvent) {
     e.preventDefault(); setBusy(true);
-    let ch: MfaChallenge | null;
+    let ch: LoginChallenge | null;
     try {
       ch = await login(email, password);
     } catch (e) {
@@ -42,7 +43,7 @@ export function LoginPage() {
     }
     if (!ch) { navigate("/"); setBusy(false); return; }
     setChallenge(ch);
-    if (ch.purpose === "enroll") {
+    if (ch.type === "mfa" && ch.purpose === "enroll") {
       try {
         const s = await mfa.mfaSetup(ch.mfa_token);
         setSetup(s);
@@ -54,7 +55,7 @@ export function LoginPage() {
   }
 
   async function onVerify() {
-    if (!challenge || busy) return; setBusy(true);
+    if (!challenge || challenge.type !== "mfa" || busy) return; setBusy(true);
     try {
       const tokens = await mfa.mfaVerify(code, challenge.mfa_token);
       applySession(tokens); navigate("/");
@@ -63,12 +64,21 @@ export function LoginPage() {
   }
 
   async function onConfirmEnroll(c: string) {
-    if (!challenge || busy) return; setBusy(true);
+    if (!challenge || challenge.type !== "mfa" || busy) return; setBusy(true);
     try {
       const res = await mfa.mfaConfirm(c, challenge.mfa_token);
       if (res.tokens) setRecovery({ codes: res.recovery_codes, tokens: res.tokens });
       else resetToPassword("Enrollment succeeded but no session was returned — please sign in again");
     } catch (e) { resetToPassword("Enrollment failed — please sign in again", e); }
+    finally { setBusy(false); }
+  }
+
+  async function onResendVerification() {
+    if (!challenge || challenge.type !== "verify_email" || busy) return; setBusy(true);
+    try {
+      await resendVerification(challenge.email);
+      toast.success("Verification email re-sent");
+    } catch (e) { toast.error("Could not resend verification" + refSuffix(e)); }
     finally { setBusy(false); }
   }
 
@@ -84,10 +94,17 @@ export function LoginPage() {
               <Input id="password" type="password" value={password} onChange={(e) => setPassword(e.target.value)} required /></div>
             <Button type="submit" className="w-full" disabled={busy}>Sign in</Button>
           </form>
-          <p className="mt-4 text-sm">No account? <Link to="/register" className="underline">Register</Link></p>
+          <p className="mt-4 text-sm"><Link to="/forgot-password" className="underline">Forgot password?</Link></p>
+          <p className="mt-2 text-sm">No account? <Link to="/register" className="underline">Register</Link></p>
         </>)}
 
-        {challenge?.purpose === "verify" && (<>
+        {challenge?.type === "verify_email" && (<>
+          <h1 className="mb-4 text-xl font-semibold">Verify your email</h1>
+          <p className="text-sm text-muted-foreground">Please check your email for a verification link before signing in.</p>
+          <Button className="mt-4 w-full" disabled={busy} onClick={onResendVerification}>Resend verification email</Button>
+        </>)}
+
+        {challenge?.type === "mfa" && challenge.purpose === "verify" && (<>
           <h1 className="mb-4 text-xl font-semibold">Two-factor authentication</h1>
           <div className="space-y-4">
             <MfaCodeInput value={code} onChange={setCode} onSubmit={onVerify} pending={busy} />
@@ -95,11 +112,11 @@ export function LoginPage() {
           </div>
         </>)}
 
-        {challenge?.purpose === "enroll" && !setup && !recovery && (
+        {challenge?.type === "mfa" && challenge.purpose === "enroll" && !setup && !recovery && (
           <p className="text-sm text-muted-foreground">Setting up two-factor authentication…</p>
         )}
 
-        {challenge?.purpose === "enroll" && setup && !recovery && (<>
+        {challenge?.type === "mfa" && challenge.purpose === "enroll" && setup && !recovery && (<>
           <h1 className="mb-4 text-xl font-semibold">Set up two-factor authentication</h1>
           <MfaEnrollWizard provisioningUri={setup.provisioning_uri} secret={setup.secret} onConfirm={onConfirmEnroll} pending={busy} />
         </>)}
