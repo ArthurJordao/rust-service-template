@@ -7,13 +7,16 @@ import * as authApi from "@/api/auth";
 
 type AccessTokenResponse = components["schemas"]["AccessTokenResponse"];
 export interface MfaChallenge { mfa_token: string; purpose: string; factor_types: string[]; }
+export type LoginChallenge =
+  | ({ type: "mfa" } & MfaChallenge)
+  | { type: "verify_email"; email: string };
 
 interface User { email?: string; scopes: string[]; }
 interface AuthCtx {
   user: User | null;
   isAdmin: boolean;
   status: "loading" | "ready";
-  login: (email: string, password: string) => Promise<MfaChallenge | null>;
+  login: (email: string, password: string) => Promise<LoginChallenge | null>;
   applySession: (tokens: AccessTokenResponse) => void;
   register: (email: string, password: string) => Promise<void>;
   logout: () => Promise<void>;
@@ -58,7 +61,10 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         applyTokens(res.tokens.access_token);
         return null;
       }
-      return { mfa_token: res.mfa_token, purpose: res.purpose, factor_types: res.factor_types };
+      if (res.status === "email_verification_required") {
+        return { type: "verify_email", email: res.email };
+      }
+      return { type: "mfa", mfa_token: res.mfa_token, purpose: res.purpose, factor_types: res.factor_types };
     },
     applySession: (tokens) => applyTokens(tokens.access_token),
     register: async (email, password) => {

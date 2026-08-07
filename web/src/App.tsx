@@ -3,6 +3,9 @@ import { RequireAuth, RequireAdmin } from "@/auth/guards";
 import { AppLayout } from "@/components/AppLayout";
 import { LoginPage } from "@/routes/LoginPage";
 import { RegisterPage } from "@/routes/RegisterPage";
+import { ForgotPasswordPage } from "@/routes/ForgotPasswordPage";
+import { ResetPasswordPage } from "@/routes/ResetPasswordPage";
+import { VerifyEmailPage } from "@/routes/VerifyEmailPage";
 import { AccountPage } from "@/routes/AccountPage";
 import { UsersPage } from "@/routes/admin/UsersPage";
 import { DlqPage } from "@/routes/admin/DlqPage";
@@ -14,6 +17,9 @@ export function App() {
       <Routes>
         <Route path="/login" element={<LoginPage />} />
         <Route path="/register" element={<RegisterPage />} />
+        <Route path="/forgot-password" element={<ForgotPasswordPage />} />
+        <Route path="/reset-password" element={<ResetPasswordPage />} />
+        <Route path="/verify-email" element={<VerifyEmailPage />} />
         <Route element={<RequireAuth />}>
           <Route element={<AppLayout />}>
             <Route path="/" element={<AccountPage />} />

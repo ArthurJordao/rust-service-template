@@ -82,3 +82,141 @@ impl Subscriber for NotificationSubscriber {
         Ok(())
     }
 }
+
+/// Local view of the `user.password_reset_requested` payload (no domain-auth dep).
+#[derive(Debug, Deserialize)]
+struct PasswordResetRequested {
+    #[allow(dead_code)]
+    auth_user_id: i64,
+    email: String,
+    token: String,
+}
+
+pub struct PasswordResetSubscriber {
+    repo: Arc<dyn SentNotificationRepository>,
+    notifier: Arc<dyn Notifier>,
+    templates: Arc<Templates>,
+}
+
+impl PasswordResetSubscriber {
+    pub fn new(
+        repo: Arc<dyn SentNotificationRepository>,
+        notifier: Arc<dyn Notifier>,
+        templates: Arc<Templates>,
+    ) -> PasswordResetSubscriber {
+        PasswordResetSubscriber {
+            repo,
+            notifier,
+            templates,
+        }
+    }
+}
+
+#[async_trait::async_trait]
+impl Subscriber for PasswordResetSubscriber {
+    fn name(&self) -> &'static str {
+        "notification.on-password-reset-requested"
+    }
+    fn event_type(&self) -> &'static str {
+        "user.password_reset_requested"
+    }
+    async fn handle(&self, event: &DeliveredEvent) -> anyhow::Result<()> {
+        if self.repo.find_by_event_id(event.event_id).await?.is_some() {
+            tracing::info!(
+                event_id = event.event_id,
+                "notification already sent; skipping"
+            );
+            return Ok(());
+        }
+        let payload: PasswordResetRequested = serde_json::from_value(event.payload.clone())?;
+        let body = self.templates.render(
+            "password_reset",
+            &serde_json::json!({ "email": payload.email, "token": payload.token }),
+        )?;
+        let subject = "Reset your password";
+        let channel = NotificationChannel::Email(payload.email.clone());
+        self.notifier.send(&channel, subject, &body).await?;
+        let (kind, recipient) = channel.parts();
+        self.repo
+            .record(NewSentNotification {
+                source_event_id: event.event_id,
+                template: "password_reset".into(),
+                subject: subject.into(),
+                channel: kind.into(),
+                recipient: recipient.into(),
+                body,
+                created_by_cid: event.correlation_id.clone(),
+            })
+            .await?;
+        Ok(())
+    }
+}
+
+/// Local view of the `user.email_verification_requested` payload (no domain-auth dep).
+#[derive(Debug, Deserialize)]
+struct EmailVerificationRequested {
+    #[allow(dead_code)]
+    auth_user_id: i64,
+    email: String,
+    token: String,
+}
+
+pub struct EmailVerificationSubscriber {
+    repo: Arc<dyn SentNotificationRepository>,
+    notifier: Arc<dyn Notifier>,
+    templates: Arc<Templates>,
+}
+
+impl EmailVerificationSubscriber {
+    pub fn new(
+        repo: Arc<dyn SentNotificationRepository>,
+        notifier: Arc<dyn Notifier>,
+        templates: Arc<Templates>,
+    ) -> EmailVerificationSubscriber {
+        EmailVerificationSubscriber {
+            repo,
+            notifier,
+            templates,
+        }
+    }
+}
+
+#[async_trait::async_trait]
+impl Subscriber for EmailVerificationSubscriber {
+    fn name(&self) -> &'static str {
+        "notification.on-email-verification-requested"
+    }
+    fn event_type(&self) -> &'static str {
+        "user.email_verification_requested"
+    }
+    async fn handle(&self, event: &DeliveredEvent) -> anyhow::Result<()> {
+        if self.repo.find_by_event_id(event.event_id).await?.is_some() {
+            tracing::info!(
+                event_id = event.event_id,
+                "notification already sent; skipping"
+            );
+            return Ok(());
+        }
+        let payload: EmailVerificationRequested = serde_json::from_value(event.payload.clone())?;
+        let body = self.templates.render(
+            "email_verification",
+            &serde_json::json!({ "email": payload.email, "token": payload.token }),
+        )?;
+        let subject = "Verify your email";
+        let channel = NotificationChannel::Email(payload.email.clone());
+        self.notifier.send(&channel, subject, &body).await?;
+        let (kind, recipient) = channel.parts();
+        self.repo
+            .record(NewSentNotification {
+                source_event_id: event.event_id,
+                template: "email_verification".into(),
+                subject: subject.into(),
+                channel: kind.into(),
+                recipient: recipient.into(),
+                body,
+                created_by_cid: event.correlation_id.clone(),
+            })
+            .await?;
+        Ok(())
+    }
+}

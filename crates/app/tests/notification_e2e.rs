@@ -63,6 +63,8 @@ async fn register_dispatches_to_account_then_notification(pool: sqlx::PgPool) {
             policy: platform::config::MfaPolicy::Off,
             cipher: None,
         },
+        recovery: user_repo.clone(),
+        email_verification_policy: platform::config::EmailVerificationPolicy::Off,
     });
     let res = auth
         .oneshot(

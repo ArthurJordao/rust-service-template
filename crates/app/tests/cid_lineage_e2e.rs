@@ -59,6 +59,8 @@ async fn cid_lineage_grows_through_the_event_chain(pool: sqlx::PgPool) {
             policy: platform::config::MfaPolicy::Off,
             cipher: None,
         },
+        recovery: user_repo.clone(),
+        email_verification_policy: platform::config::EmailVerificationPolicy::Off,
     };
     let dlq = DlqState {
         pool: pool.clone(),

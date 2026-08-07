@@ -10,6 +10,14 @@ impl Templates {
         let mut hb = Handlebars::new();
         hb.set_strict_mode(true); // missing variable -> render error -> DLQ
         hb.register_template_string("welcome", include_str!("../templates/welcome.txt.hbs"))?;
+        hb.register_template_string(
+            "password_reset",
+            include_str!("../templates/password_reset.txt.hbs"),
+        )?;
+        hb.register_template_string(
+            "email_verification",
+            include_str!("../templates/email_verification.txt.hbs"),
+        )?;
         Ok(Templates { hb })
     }
 
@@ -50,5 +58,31 @@ mod tests {
         assert!(t
             .render("welcome", &serde_json::json!({ "email": "a@b.c" }))
             .is_err());
+    }
+
+    #[test]
+    fn renders_password_reset_with_token() {
+        let t = Templates::new().unwrap();
+        let body = t
+            .render(
+                "password_reset",
+                &serde_json::json!({ "email": "a@b.c", "token": "tok123" }),
+            )
+            .unwrap();
+        assert!(body.contains("a@b.c"));
+        assert!(body.contains("tok123"));
+    }
+
+    #[test]
+    fn renders_email_verification_with_token() {
+        let t = Templates::new().unwrap();
+        let body = t
+            .render(
+                "email_verification",
+                &serde_json::json!({ "email": "a@b.c", "token": "vtok" }),
+            )
+            .unwrap();
+        assert!(body.contains("a@b.c"));
+        assert!(body.contains("vtok"));
     }
 }

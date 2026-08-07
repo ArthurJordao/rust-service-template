@@ -55,6 +55,7 @@ mod tests {
             tokens_valid_from: chrono::Utc::now(),
             created_at: chrono::Utc::now(),
             created_by_cid: "cid".into(),
+            email_verified_at: None,
         }
     }
 

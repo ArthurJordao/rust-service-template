@@ -31,6 +31,8 @@ fn state(pool: sqlx::PgPool) -> AuthState {
             policy: platform::config::MfaPolicy::Off,
             cipher: None,
         },
+        recovery: repo.clone(),
+        email_verification_policy: platform::config::EmailVerificationPolicy::Off,
     }
 }
 

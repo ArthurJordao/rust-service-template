@@ -60,6 +60,8 @@ async fn register_dispatch_then_get_my_account(pool: sqlx::PgPool) {
             policy: platform::config::MfaPolicy::Off,
             cipher: None,
         },
+        recovery: user_repo.clone(),
+        email_verification_policy: platform::config::EmailVerificationPolicy::Off,
     };
     let dlq = DlqState {
         pool: pool.clone(),

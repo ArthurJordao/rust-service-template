@@ -46,6 +46,8 @@ async fn register_then_dispatch_creates_account(pool: sqlx::PgPool) {
             policy: platform::config::MfaPolicy::Off,
             cipher: None,
         },
+        recovery: auth_repo.clone(),
+        email_verification_policy: platform::config::EmailVerificationPolicy::Off,
     });
 
     // 1. Register publishes user.registered.

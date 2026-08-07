@@ -4,5 +4,6 @@ pub mod postgres;
 pub mod repository;
 pub mod revocation;
 pub use repository::{
-    MfaFactor, MfaRepository, RefreshTokenRepository, ScopeRepository, UserRepository,
+    MfaFactor, MfaRepository, RecoveryRepository, RefreshTokenRepository, ScopeRepository,
+    UserRepository,
 };
