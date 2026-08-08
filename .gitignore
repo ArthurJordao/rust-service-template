@@ -9,3 +9,7 @@ secrets/
 # web SPA
 web/node_modules/
 web/dist/
+
+# Design docs (specs/plans) are committed; re-include in case a contributor
+# has `docs/superpowers/` in their global gitignore.
+!docs/superpowers/
