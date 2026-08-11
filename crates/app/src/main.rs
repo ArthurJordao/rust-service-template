@@ -16,6 +16,10 @@ async fn main() -> anyhow::Result<()> {
     );
     let settings = Settings::load()?;
 
+    // Refuse to boot in production with the committed dev/test secrets. No-op
+    // outside production. Runs before any resource is built or the server binds.
+    platform::config::assert_production_secrets(&settings)?;
+
     let res = state::build_resources(settings).await?;
     let port = res.settings.server.port;
 

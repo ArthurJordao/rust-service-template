@@ -1,5 +1,6 @@
 use anyhow::Context;
 use serde::Deserialize;
+use sha2::{Digest, Sha256};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum MfaPolicy {
@@ -83,6 +84,14 @@ pub struct ServerSettings {
     pub auth_rate_limit_per_minute: u32,
     #[serde(default = "default_auth_rate_limit_burst")]
     pub auth_rate_limit_burst: u32,
+}
+
+impl ServerSettings {
+    /// True when the app is running in production (`APP__SERVER__ENVIRONMENT=production`).
+    /// Case-insensitive so `Production`/`PRODUCTION` also match.
+    pub fn is_production(&self) -> bool {
+        self.environment.eq_ignore_ascii_case("production")
+    }
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -288,6 +297,89 @@ impl Settings {
     }
 }
 
+/// SHA-256 (lowercase hex) of the committed dev/test RSA public-key fixtures,
+/// each computed over the *trimmed* PEM. A loaded public key whose fingerprint is
+/// in this set is a known committed dev key and must never be used in production.
+/// `dev_jwt_fixture_fingerprints_are_current` recomputes these from the fixture
+/// files so a regenerated fixture can't silently defeat the guard.
+const DEV_JWT_PUBLIC_KEY_FINGERPRINTS: &[&str] = &[
+    // crates/domain-auth/tests/fixtures/test_pub.pem (identical to domain-notification's)
+    "12ff37fa94e651a65c1f868eb947edd06c2ce9f9bbbe229f73466d87a4904da1",
+    // crates/platform/tests/fixtures/test_pub.pem
+    "3a17774f5a8995ee8b512fd47524efdff07c30124147a5909ba0ba65cb310a1f",
+    // crates/domain-account/tests/fixtures/test_pub.pem
+    "3066d612039adbf92a72c60cd997ffc6b2ce3a8283a5e83a8627088fc23b7df4",
+];
+
+/// Lowercase-hex SHA-256 of `input` after trimming leading/trailing whitespace.
+/// Trimming normalizes a PEM read from a file (trailing newline) against the same
+/// PEM supplied inline via an environment variable.
+fn sha256_hex(input: &str) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(input.trim().as_bytes());
+    hasher
+        .finalize()
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+
+/// Boot-time production secret guard. **No-op unless `environment == production`.**
+///
+/// In production it refuses to start when:
+/// - the configured RS256 **public key** fingerprint matches a committed dev/test
+///   fixture (if the public key is a committed one, so is the private key), or
+/// - MFA is enabled and the resolved 32-byte **MFA encryption key** is a
+///   default/test key (all bytes identical — the only committed/test MFA material
+///   that exists in this repo).
+///
+/// On failure it logs an error naming the offending secret and the remediation,
+/// then returns an `Err` that the composition root turns into a non-zero exit.
+pub fn assert_production_secrets(settings: &Settings) -> anyhow::Result<()> {
+    if !settings.server.is_production() {
+        return Ok(());
+    }
+
+    // 1) JWT signing key must not be a committed dev/test fixture.
+    let public_key_pem = settings
+        .auth
+        .public_key_pem()
+        .context("resolving JWT public key for the production secret check")?;
+    if DEV_JWT_PUBLIC_KEY_FINGERPRINTS.contains(&sha256_hex(&public_key_pem).as_str()) {
+        tracing::error!(
+            "refusing to start in production: the JWT signing key is the committed dev/test key. \
+             Generate real keys with `make gen-keys` and provide them as host secrets \
+             (APP__AUTH__JWT_PUBLIC_KEY_PEM / APP__AUTH__JWT_PRIVATE_KEY_PEM)."
+        );
+        anyhow::bail!(
+            "production secret check failed: JWT public key matches a committed dev/test fixture \
+             (run `make gen-keys` and set the keys as host secrets)"
+        );
+    }
+
+    // 2) MFA encryption key (only when MFA is enabled) must not be a default/test key.
+    if let Some(key) = settings
+        .auth
+        .mfa_encryption_key()
+        .context("resolving MFA encryption key for the production secret check")?
+    {
+        if key.iter().all(|&b| b == key[0]) {
+            tracing::error!(
+                "refusing to start in production: the MFA encryption key is a default/test key \
+                 (all bytes identical). Generate a real key with `make gen-keys` and provide it as \
+                 a host secret (APP__AUTH__MFA_ENCRYPTION_KEY_BASE32 / APP__AUTH__MFA_ENCRYPTION_KEY_FILE)."
+            );
+            anyhow::bail!(
+                "production secret check failed: MFA encryption key is a default/test key \
+                 (run `make gen-keys` and set APP__AUTH__MFA_ENCRYPTION_KEY_* as a host secret)"
+            );
+        }
+    }
+
+    tracing::info!("production secret checks passed");
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -416,5 +508,145 @@ mod tests {
         ));
         assert!("bogus".parse::<EmailVerificationPolicy>().is_err());
         assert_eq!(EmailVerificationPolicy::Off.as_str(), "off");
+    }
+
+    /// Absolute path to the committed dev JWT public-key fixture that `.env.example`
+    /// wires up (belongs to a sibling crate; use the manifest dir so the test is
+    /// CWD-independent).
+    const DEV_PUB_FIXTURE: &str = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../domain-auth/tests/fixtures/test_pub.pem"
+    );
+
+    fn guard_auth(
+        public_file: &str,
+        public_pem: &str,
+        mfa_policy: &str,
+        mfa_base32: &str,
+    ) -> AuthSettings {
+        AuthSettings {
+            jwt_public_key_pem: public_pem.into(),
+            jwt_public_key_file: public_file.into(),
+            jwt_private_key_pem: String::new(),
+            jwt_private_key_file: String::new(),
+            access_token_ttl_seconds: 900,
+            refresh_token_ttl_days: 7,
+            admin_emails: String::new(),
+            mfa_policy: mfa_policy.into(),
+            mfa_encryption_key_file: String::new(),
+            mfa_encryption_key_base32: mfa_base32.into(),
+            email_verification_policy: "off".into(),
+        }
+    }
+
+    fn settings_with(environment: &str, auth: AuthSettings) -> Settings {
+        Settings {
+            server: ServerSettings {
+                port: 8080,
+                environment: environment.to_string(),
+                request_timeout_seconds: 30,
+                max_body_bytes: 1_048_576,
+                auth_rate_limit_per_minute: 10,
+                auth_rate_limit_burst: 5,
+            },
+            database: DatabaseSettings {
+                url: "postgres://localhost/x".into(),
+                max_connections: 5,
+                auto_migrate: false,
+                min_connections: 1,
+                acquire_timeout_seconds: 5,
+                idle_timeout_seconds: 600,
+                max_lifetime_seconds: 1800,
+                statement_timeout_ms: 10_000,
+                lock_timeout_ms: 5_000,
+            },
+            auth,
+            cors_allowed_origins: vec!["http://localhost:5173".into()],
+        }
+    }
+
+    #[test]
+    fn guard_is_noop_when_not_production_even_with_dev_key() {
+        // Dev key + MFA off, but environment is `local` -> the guard does nothing.
+        let s = settings_with("local", guard_auth(DEV_PUB_FIXTURE, "", "off", ""));
+        assert!(assert_production_secrets(&s).is_ok());
+    }
+
+    #[test]
+    fn guard_rejects_committed_dev_jwt_key_in_production() {
+        let s = settings_with("production", guard_auth(DEV_PUB_FIXTURE, "", "off", ""));
+        let err = assert_production_secrets(&s).unwrap_err();
+        assert!(
+            err.to_string().contains("JWT public key"),
+            "error should name the JWT key, got: {err}"
+        );
+    }
+
+    #[test]
+    fn guard_passes_with_fresh_jwt_key_in_production() {
+        // A distinct (non-fixture) public key + MFA off -> passes.
+        let s = settings_with(
+            "production",
+            guard_auth(
+                "",
+                "-----BEGIN PUBLIC KEY-----\nFRESHLY-GENERATED\n-----END PUBLIC KEY-----",
+                "off",
+                "",
+            ),
+        );
+        assert!(assert_production_secrets(&s).is_ok());
+    }
+
+    #[test]
+    fn guard_rejects_default_test_mfa_key_in_production() {
+        // Fresh JWT (passes step 1) + base32 of 32 identical `0x07` bytes (a test key).
+        let weak_mfa = "A4DQOBYHA4DQOBYHA4DQOBYHA4DQOBYHA4DQOBYHA4DQOBYHA4DQ";
+        let s = settings_with(
+            "production",
+            guard_auth("", "FRESH-DIFFERENT-KEY", "required", weak_mfa),
+        );
+        let err = assert_production_secrets(&s).unwrap_err();
+        assert!(
+            err.to_string().contains("MFA encryption key"),
+            "error should name the MFA key, got: {err}"
+        );
+    }
+
+    #[test]
+    fn guard_passes_with_fresh_mfa_key_in_production() {
+        // Fresh JWT + base32 of bytes 1..=32 (not all identical) -> passes.
+        let strong_mfa = "AEBAGBAFAYDQQCIKBMGA2DQPCAIREEYUCULBOGAZDINRYHI6D4QA";
+        let s = settings_with(
+            "production",
+            guard_auth("", "ANOTHER-FRESH-KEY", "required", strong_mfa),
+        );
+        assert!(assert_production_secrets(&s).is_ok());
+    }
+
+    #[test]
+    fn dev_jwt_fixture_fingerprints_are_current() {
+        // Recompute the pinned fingerprints from the committed fixtures so a
+        // regenerated fixture can't silently defeat the guard.
+        let fixtures = [
+            concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/../domain-auth/tests/fixtures/test_pub.pem"
+            ),
+            concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/test_pub.pem"),
+            concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/../domain-account/tests/fixtures/test_pub.pem"
+            ),
+        ];
+        for path in fixtures {
+            let pem = std::fs::read_to_string(path)
+                .unwrap_or_else(|e| panic!("read fixture {path}: {e}"));
+            let fp = sha256_hex(&pem);
+            assert!(
+                DEV_JWT_PUBLIC_KEY_FINGERPRINTS.contains(&fp.as_str()),
+                "fixture {path} fingerprint {fp} is not in DEV_JWT_PUBLIC_KEY_FINGERPRINTS \
+                 — update the constant to match the committed fixtures"
+            );
+        }
     }
 }
