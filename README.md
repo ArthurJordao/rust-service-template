@@ -49,6 +49,15 @@ routes, and `web/src/api/types.ts` aliases the generated schemas.
 
     make new-domain name=billing
 
+## Production readiness
+
+Before your first real deploy, work through
+[`docs/production-readiness.md`](docs/production-readiness.md): generate real
+secrets (`make gen-keys`), provide them as host secrets, set
+`APP__SERVER__ENVIRONMENT=production`, lock CORS, and point `DATABASE_URL` at
+managed Postgres. A boot-time guard refuses to start in production if the app is
+still using the committed dev/test JWT or MFA keys.
+
 ## Deploy to Fly.io
 
 CI (GitHub Actions) runs the quality gates and builds the image, but does not

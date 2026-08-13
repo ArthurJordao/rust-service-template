@@ -5,7 +5,9 @@
 An idiomatic-Rust service template: a **monolith of internal domains** (not
 microservices) with a transactional outbox for events, correlation-id tracing,
 JWT auth, and Prometheus metrics. It is the Rust reinterpretation of a Haskell
-microservices template — see the design doc for the full rationale.
+microservices template — see the design doc for the full rationale. Deploying to
+production? Start with `docs/production-readiness.md` (a boot-time guard refuses
+to start in prod while the committed dev/test JWT or MFA keys are still in use).
 
 ## Current state
 
