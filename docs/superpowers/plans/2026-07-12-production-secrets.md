@@ -61,7 +61,7 @@
 
 ---
 
-- [ ] **Step 1: Add the `sha2` workspace dependency**
+- [x] **Step 1: Add the `sha2` workspace dependency**
 
 In `Cargo.toml` (workspace root), add to `[workspace.dependencies]` (place it right after the `base32 = "0.5"` line):
 
@@ -75,12 +75,12 @@ In `crates/platform/Cargo.toml`, add to `[dependencies]` (right after `base32.wo
 sha2.workspace = true
 ```
 
-- [ ] **Step 2: Verify it resolves**
+- [x] **Step 2: Verify it resolves**
 
 Run: `cargo build -p platform`
 Expected: builds successfully (downloads `sha2` if needed); no errors.
 
-- [ ] **Step 3: Add `is_production()` to `ServerSettings`**
+- [x] **Step 3: Add `is_production()` to `ServerSettings`**
 
 In `crates/platform/src/config.rs`, immediately after the `ServerSettings` struct definition (after the closing `}` at line 86), add:
 
@@ -94,7 +94,7 @@ impl ServerSettings {
 }
 ```
 
-- [ ] **Step 4: Add the `sha2` import**
+- [x] **Step 4: Add the `sha2` import**
 
 At the top of `crates/platform/src/config.rs`, below the existing `use serde::Deserialize;` line, add:
 
@@ -102,7 +102,7 @@ At the top of `crates/platform/src/config.rs`, below the existing `use serde::De
 use sha2::{Digest, Sha256};
 ```
 
-- [ ] **Step 5: Add the fingerprint helper, constants, and guard**
+- [x] **Step 5: Add the fingerprint helper, constants, and guard**
 
 In `crates/platform/src/config.rs`, add the following at the end of the file **above** the `#[cfg(test)] mod tests` block. The three fingerprint literals below were computed over the trimmed PEM of each committed fixture (Step 8 re-verifies them, so they cannot silently drift):
 
@@ -191,7 +191,7 @@ pub fn assert_production_secrets(settings: &Settings) -> anyhow::Result<()> {
 }
 ```
 
-- [ ] **Step 6: Write the failing tests**
+- [x] **Step 6: Write the failing tests**
 
 In `crates/platform/src/config.rs`, inside the existing `#[cfg(test)] mod tests { ... }` block, add the following at the end of the module (before its closing `}`). These reuse the module's already-imported `use super::*;`:
 
@@ -324,14 +324,14 @@ In `crates/platform/src/config.rs`, inside the existing `#[cfg(test)] mod tests 
     }
 ```
 
-- [ ] **Step 7: Run the new tests to verify they fail (guard not yet compiled in)**
+- [x] **Step 7: Run the new tests to verify they fail (guard not yet compiled in)**
 
 > If Step 5 was already applied, the code compiles and the tests should already pass — in that case skip to Step 8. This step exists for a strict TDD order where Step 5's function body is written after the tests; if you are following that order, temporarily stub `assert_production_secrets` to `Ok(())` before the tests, confirm the two "rejects" tests FAIL, then restore the real body.
 
 Run: `cargo test -p platform --lib config::tests::guard_`
 Expected (with a stubbed `Ok(())` body): `guard_rejects_committed_dev_jwt_key_in_production` and `guard_rejects_default_test_mfa_key_in_production` FAIL (unwrap_err on Ok); the rest pass.
 
-- [ ] **Step 8: Run the full guard + drift tests to verify they pass**
+- [x] **Step 8: Run the full guard + drift tests to verify they pass**
 
 Run: `cargo test -p platform --lib config::tests`
 Expected: PASS — including `dev_jwt_fixture_fingerprints_are_current` (proves the three pinned constants match the committed fixtures) and all five `guard_*` tests, alongside the pre-existing config tests.
@@ -345,7 +345,7 @@ Expected: PASS — including `dev_jwt_fixture_fingerprints_are_current` (proves 
 > ```
 > (`$(cat …)` strips the trailing newline; `printf '%s'` adds none — matching Rust's `.trim()`.) Paste each hex into the matching constant slot, then re-run this step.
 
-- [ ] **Step 9: Wire the guard into the composition root**
+- [x] **Step 9: Wire the guard into the composition root**
 
 In `crates/app/src/main.rs`, immediately after line 17 (`let settings = Settings::load()?;`) and before line 19 (`let res = state::build_resources(settings).await?;`), insert:
 
@@ -355,17 +355,17 @@ In `crates/app/src/main.rs`, immediately after line 17 (`let settings = Settings
     platform::config::assert_production_secrets(&settings)?;
 ```
 
-- [ ] **Step 10: Verify the app builds with the guard wired in**
+- [x] **Step 10: Verify the app builds with the guard wired in**
 
 Run: `cargo build -p app`
 Expected: builds successfully; no errors.
 
-- [ ] **Step 11: fmt + clippy**
+- [x] **Step 11: fmt + clippy**
 
 Run: `cargo fmt --all && cargo clippy --all-targets -- -D warnings`
 Expected: fmt makes no complaints; clippy finishes with no warnings (exit 0).
 
-- [ ] **Step 12: Commit**
+- [x] **Step 12: Commit**
 
 ```bash
 git add Cargo.toml crates/platform/Cargo.toml crates/platform/src/config.rs crates/app/src/main.rs
@@ -397,7 +397,7 @@ EOF
 
 ---
 
-- [ ] **Step 1: Create `docs/production-readiness.md`**
+- [x] **Step 1: Create `docs/production-readiness.md`**
 
 Create `docs/production-readiness.md` with exactly this content:
 
@@ -468,7 +468,7 @@ This guide covers the secret/config contract; deployment-target specifics
 "Deploy to Fly.io" section for a concrete Fly walkthrough.
 ```
 
-- [ ] **Step 2: Add a "Production readiness" link to the README**
+- [x] **Step 2: Add a "Production readiness" link to the README**
 
 In `README.md`, insert the following block immediately **before** the existing
 `## Deploy to Fly.io` heading (so the general readiness guide precedes the
@@ -486,7 +486,7 @@ still using the committed dev/test JWT or MFA keys.
 
 ```
 
-- [ ] **Step 3: Add a pointer in `CLAUDE.md`**
+- [x] **Step 3: Add a pointer in `CLAUDE.md`**
 
 In `CLAUDE.md`, in the "What this repo is" section, change the last sentence of
 the opening paragraph so it points at the guide. Replace:
@@ -503,7 +503,7 @@ production? Start with `docs/production-readiness.md` (a boot-time guard refuses
 to start in prod while the committed dev/test JWT or MFA keys are still in use).
 ```
 
-- [ ] **Step 4: Verify the docs exist and links resolve**
+- [x] **Step 4: Verify the docs exist and links resolve**
 
 Run:
 ```bash
@@ -518,7 +518,7 @@ README links guide
 CLAUDE.md points to guide
 ```
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add docs/production-readiness.md README.md CLAUDE.md
